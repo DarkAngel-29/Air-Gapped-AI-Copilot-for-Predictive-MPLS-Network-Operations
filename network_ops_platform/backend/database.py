@@ -9,8 +9,9 @@ from pathlib import Path
 from typing import List, Dict, Any, Optional
 from datetime import datetime, timezone, timedelta
 
+import json
 from .config import settings
-from .models import RawTelemetryInput
+from .models import RawTelemetryInput, AnomalyRecord, PredictionRecord
 
 logger = logging.getLogger("ops_platform.database")
 
@@ -84,6 +85,48 @@ class TelemetryDatabase:
                     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
                 );
             """)
+
+            # Anomaly Records Table (Part 2D)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS anomalies (
+                    id TEXT PRIMARY KEY,
+                    router_id TEXT NOT NULL,
+                    anomaly_type TEXT NOT NULL,
+                    severity TEXT NOT NULL,
+                    metric TEXT NOT NULL,
+                    observed_value REAL NOT NULL,
+                    expected_range TEXT NOT NULL,
+                    detected_at TEXT NOT NULL,
+                    last_seen_at TEXT NOT NULL,
+                    resolved_at TEXT,
+                    explanation TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'ACTIVE',
+                    occurrence_count INTEGER NOT NULL DEFAULT 1
+                );
+            """)
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_anomalies_status ON anomalies(status);")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_anomalies_router ON anomalies(router_id);")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_anomalies_detected_at ON anomalies(detected_at DESC);")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_anomalies_active ON anomalies(router_id, anomaly_type, status);")
+
+            # Failure Predictions Table (Part 2E)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS failure_predictions (
+                    id TEXT PRIMARY KEY,
+                    router_id TEXT NOT NULL,
+                    risk_level TEXT NOT NULL,
+                    risk_score REAL NOT NULL,
+                    confidence_score REAL NOT NULL,
+                    prediction_horizon TEXT NOT NULL,
+                    main_indicators TEXT NOT NULL,
+                    evidence TEXT NOT NULL,
+                    assessment_method TEXT NOT NULL,
+                    assessed_at TEXT NOT NULL
+                );
+            """)
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_predictions_router ON failure_predictions(router_id);")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_predictions_assessed_at ON failure_predictions(assessed_at DESC);")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_predictions_risk_level ON failure_predictions(risk_level);")
 
             conn.commit()
             logger.info("Database initialized successfully at %s", self.db_path)
@@ -365,3 +408,521 @@ class TelemetryDatabase:
                     updated_at = excluded.updated_at;
             """, (key, str(value)))
             conn.commit()
+
+    # =========================================================================
+    # Part 2D: Anomaly Detection Engine Database Access
+    # =========================================================================
+
+    def create_anomaly(self, anomaly: AnomalyRecord) -> Dict[str, Any]:
+        """
+        Persists a newly identified anomaly incident into SQLite.
+        """
+        sql = """
+            INSERT INTO anomalies (
+                id, router_id, anomaly_type, severity, metric, observed_value,
+                expected_range, detected_at, last_seen_at, resolved_at,
+                explanation, status, occurrence_count
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(sql, (
+                anomaly.id,
+                anomaly.router_id,
+                anomaly.anomaly_type,
+                anomaly.severity,
+                anomaly.metric,
+                float(anomaly.observed_value),
+                anomaly.expected_range,
+                anomaly.detected_at,
+                anomaly.last_seen_at,
+                anomaly.resolved_at,
+                anomaly.explanation,
+                anomaly.status,
+                int(anomaly.occurrence_count)
+            ))
+            conn.commit()
+            return anomaly.model_dump()
+
+    def get_active_anomaly(self, router_id: str, anomaly_type: str) -> Optional[Dict[str, Any]]:
+        """
+        Retrieves an ongoing ACTIVE anomaly for a specific router and anomaly type, if any.
+        Used to prevent duplicate active incidents.
+        """
+        sql = """
+            SELECT * FROM anomalies
+            WHERE router_id = ? AND anomaly_type = ? AND status = 'ACTIVE'
+            ORDER BY detected_at DESC LIMIT 1;
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            row = cursor.execute(sql, (router_id.strip(), anomaly_type.strip())).fetchone()
+            return dict(row) if row else None
+
+    def update_active_anomaly(
+        self,
+        anomaly_id: str,
+        last_seen_at: str,
+        observed_value: float,
+        explanation: str,
+        severity: Optional[str] = None
+    ) -> bool:
+        """
+        Maintains an existing ongoing anomaly incident when continuous violations are observed.
+        Increments occurrence count and refreshes observed metrics.
+        """
+        sql = """
+            UPDATE anomalies
+            SET last_seen_at = ?,
+                observed_value = ?,
+                explanation = ?,
+                occurrence_count = occurrence_count + 1,
+                severity = COALESCE(?, severity)
+            WHERE id = ? AND status = 'ACTIVE';
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(sql, (
+                last_seen_at,
+                float(observed_value),
+                explanation,
+                severity,
+                anomaly_id
+            ))
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def resolve_anomaly(self, anomaly_id: str, resolved_at: Optional[str] = None) -> bool:
+        """
+        Transitions an active anomaly into RESOLVED status.
+        """
+        ts = resolved_at or datetime.now(timezone.utc).isoformat()
+        sql = """
+            UPDATE anomalies
+            SET status = 'RESOLVED',
+                resolved_at = ?
+            WHERE id = ? AND status = 'ACTIVE';
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(sql, (ts, anomaly_id))
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def resolve_active_anomaly_by_type(self, router_id: str, anomaly_type: str, resolved_at: Optional[str] = None) -> bool:
+        """
+        Auto-resolves an ongoing active anomaly for a given router and anomaly type upon metric recovery.
+        """
+        ts = resolved_at or datetime.now(timezone.utc).isoformat()
+        sql = """
+            UPDATE anomalies
+            SET status = 'RESOLVED',
+                resolved_at = ?
+            WHERE router_id = ? AND anomaly_type = ? AND status = 'ACTIVE';
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(sql, (ts, router_id.strip(), anomaly_type.strip()))
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def get_anomalies(
+        self,
+        status: Optional[str] = None,
+        router_id: Optional[str] = None,
+        severity: Optional[str] = None,
+        metric: Optional[str] = None,
+        limit: int = 50,
+        offset: int = 0
+    ) -> List[Dict[str, Any]]:
+        """
+        Retrieves anomaly records filtered by status, router, severity, and metric.
+        Sorts active anomalies first, then newest detected incidents.
+        """
+        query = "SELECT * FROM anomalies WHERE 1=1"
+        params: List[Any] = []
+
+        if status and status.upper() != "ALL":
+            query += " AND status = ?"
+            params.append(status.upper().strip())
+
+        if router_id:
+            query += " AND router_id = ?"
+            params.append(router_id.strip())
+
+        if severity:
+            query += " AND severity = ?"
+            params.append(severity.upper().strip())
+
+        if metric:
+            query += " AND metric = ?"
+            params.append(metric.strip())
+
+        query += " ORDER BY CASE WHEN status = 'ACTIVE' THEN 0 ELSE 1 END, detected_at DESC LIMIT ? OFFSET ?;"
+        params.extend([max(1, min(limit, 500)), max(0, offset)])
+
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(query, params)
+            return [dict(row) for row in cursor.fetchall()]
+
+    def count_anomalies(
+        self,
+        status: Optional[str] = None,
+        router_id: Optional[str] = None,
+        severity: Optional[str] = None,
+        metric: Optional[str] = None
+    ) -> int:
+        """
+        Returns total count of anomalies matching filter criteria.
+        """
+        query = "SELECT COUNT(*) FROM anomalies WHERE 1=1"
+        params: List[Any] = []
+
+        if status and status.upper() != "ALL":
+            query += " AND status = ?"
+            params.append(status.upper().strip())
+
+        if router_id:
+            query += " AND router_id = ?"
+            params.append(router_id.strip())
+
+        if severity:
+            query += " AND severity = ?"
+            params.append(severity.upper().strip())
+
+        if metric:
+            query += " AND metric = ?"
+            params.append(metric.strip())
+
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(query, params)
+            return cursor.fetchone()[0]
+
+    def get_anomaly_by_id(self, anomaly_id: str) -> Optional[Dict[str, Any]]:
+        """
+        Retrieves full details of a specific anomaly record by ID.
+        """
+        sql = "SELECT * FROM anomalies WHERE id = ? LIMIT 1;"
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            row = cursor.execute(sql, (anomaly_id.strip(),)).fetchone()
+            return dict(row) if row else None
+
+    def get_anomaly_stats(self) -> Dict[str, Any]:
+        """
+        Computes aggregate anomaly statistics: active totals, active breakdown by severity,
+        historical totals, and distribution by router and type.
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+
+            # Active counts by severity
+            active_counts = cursor.execute("""
+                SELECT
+                    COUNT(*) as total_active,
+                    SUM(CASE WHEN severity = 'CRITICAL' THEN 1 ELSE 0 END) as critical_active,
+                    SUM(CASE WHEN severity = 'WARNING' THEN 1 ELSE 0 END) as warning_active,
+                    SUM(CASE WHEN severity = 'INFO' THEN 1 ELSE 0 END) as info_active
+                FROM anomalies
+                WHERE status = 'ACTIVE';
+            """).fetchone()
+
+            total_historical = cursor.execute("SELECT COUNT(*) FROM anomalies;").fetchone()[0]
+
+            # Distribution of active anomalies by router
+            by_router_rows = cursor.execute("""
+                SELECT router_id, COUNT(*) as cnt
+                FROM anomalies
+                WHERE status = 'ACTIVE'
+                GROUP BY router_id;
+            """).fetchall()
+            by_router = {r["router_id"]: r["cnt"] for r in by_router_rows}
+
+            # Distribution of active anomalies by type
+            by_type_rows = cursor.execute("""
+                SELECT anomaly_type, COUNT(*) as cnt
+                FROM anomalies
+                WHERE status = 'ACTIVE'
+                GROUP BY anomaly_type;
+            """).fetchall()
+            by_type = {r["anomaly_type"]: r["cnt"] for r in by_type_rows}
+
+            return {
+                "total_active": active_counts["total_active"] or 0,
+                "critical_active": active_counts["critical_active"] or 0,
+                "warning_active": active_counts["warning_active"] or 0,
+                "info_active": active_counts["info_active"] or 0,
+                "total_historical": total_historical or 0,
+                "by_router": by_router,
+                "by_type": by_type
+            }
+
+    def get_router_metric_baseline(
+        self,
+        router_id: str,
+        metric: str,
+        window_samples: int = 30,
+        exclude_timestamp: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """
+        Calculates rolling baseline statistics (mean, sample std, min, max, sample count)
+        for a router's metric across recent historical telemetry samples, optionally excluding
+        the sample currently being analyzed.
+        """
+        # Validate metric name against safe whitelist to prevent SQL injection
+        valid_metrics = {"latency", "packet_loss", "jitter", "bandwidth_usage", "cpu_usage", "memory_usage"}
+        if metric not in valid_metrics:
+            raise ValueError(f"Invalid metric '{metric}' for baseline calculation.")
+
+        where_clause = "WHERE router_id = ?"
+        params: List[Any] = [router_id.strip()]
+        if exclude_timestamp:
+            where_clause += " AND timestamp != ?"
+            params.append(exclude_timestamp.strip())
+
+        params.append(max(5, window_samples))
+
+        sql = f"""
+            SELECT {metric} as val
+            FROM telemetry
+            {where_clause}
+            ORDER BY timestamp DESC
+            LIMIT ?;
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            rows = cursor.execute(sql, params).fetchall()
+
+            if not rows:
+                return {"sample_count": 0, "mean": 0.0, "std": 0.0, "min": 0.0, "max": 0.0}
+
+            values = [float(r["val"]) for r in rows if r["val"] is not None]
+            n = len(values)
+            if n == 0:
+                return {"sample_count": 0, "mean": 0.0, "std": 0.0, "min": 0.0, "max": 0.0}
+
+            mean_val = sum(values) / n
+            variance = sum((x - mean_val) ** 2 for x in values) / (n - 1) if n > 1 else 0.0
+            std_val = variance ** 0.5
+
+            return {
+                "sample_count": n,
+                "mean": round(mean_val, 2),
+                "std": round(std_val, 2),
+                "min": round(min(values), 2),
+                "max": round(max(values), 2)
+            }
+
+    # =========================================================================
+    # Part 2E: Failure Prediction Engine Database Access
+    # =========================================================================
+
+    def save_prediction(self, record: PredictionRecord) -> Dict[str, Any]:
+        """
+        Persists a predictive failure risk assessment for a router into SQLite.
+        """
+        sql = """
+            INSERT INTO failure_predictions (
+                id, router_id, risk_level, risk_score, confidence_score,
+                prediction_horizon, main_indicators, evidence,
+                assessment_method, assessed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+        """
+        indicators_json = json.dumps(record.main_indicators)
+        evidence_json = json.dumps(record.evidence)
+
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(sql, (
+                record.id,
+                record.router_id,
+                record.risk_level,
+                float(record.risk_score),
+                float(record.confidence_score),
+                record.prediction_horizon,
+                indicators_json,
+                evidence_json,
+                record.assessment_method,
+                record.assessed_at
+            ))
+            conn.commit()
+            return record.model_dump()
+
+    def get_latest_predictions(self, risk_level: Optional[str] = None) -> List[Dict[str, Any]]:
+        """
+        Retrieves the most recent risk prediction assessment for each router in the network.
+        Optionally filters by risk level (e.g. HIGH, MEDIUM, LOW).
+        """
+        sql = """
+            WITH ranked AS (
+                SELECT
+                    id, router_id, risk_level, risk_score, confidence_score,
+                    prediction_horizon, main_indicators, evidence,
+                    assessment_method, assessed_at,
+                    ROW_NUMBER() OVER(PARTITION BY router_id ORDER BY assessed_at DESC, id DESC) as rn
+                FROM failure_predictions
+            )
+            SELECT
+                id, router_id, risk_level, risk_score, confidence_score,
+                prediction_horizon, main_indicators, evidence,
+                assessment_method, assessed_at
+            FROM ranked
+            WHERE rn = 1
+        """
+        params: List[Any] = []
+        if risk_level and risk_level.upper() != "ALL":
+            sql += " AND UPPER(risk_level) = ?"
+            params.append(risk_level.upper().strip())
+
+        sql += " ORDER BY risk_score DESC, router_id ASC;"
+
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            rows = cursor.execute(sql, params).fetchall()
+            results = []
+            for r in rows:
+                item = dict(r)
+                try:
+                    item["main_indicators"] = json.loads(item["main_indicators"])
+                except Exception:
+                    item["main_indicators"] = []
+                try:
+                    item["evidence"] = json.loads(item["evidence"])
+                except Exception:
+                    item["evidence"] = {}
+                results.append(item)
+            return results
+
+    def get_latest_prediction_for_router(self, router_id: str) -> Optional[Dict[str, Any]]:
+        """
+        Retrieves the latest failure prediction record for a specific router.
+        """
+        sql = """
+            SELECT * FROM failure_predictions
+            WHERE router_id = ?
+            ORDER BY assessed_at DESC, id DESC
+            LIMIT 1;
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            row = cursor.execute(sql, (router_id.strip(),)).fetchone()
+            if not row:
+                return None
+            item = dict(row)
+            try:
+                item["main_indicators"] = json.loads(item["main_indicators"])
+            except Exception:
+                item["main_indicators"] = []
+            try:
+                item["evidence"] = json.loads(item["evidence"])
+            except Exception:
+                item["evidence"] = {}
+            return item
+
+    def get_prediction_history(self, router_id: str, limit: int = 50) -> List[Dict[str, Any]]:
+        """
+        Retrieves historical prediction assessments for a specific router, newest first.
+        """
+        sql = """
+            SELECT * FROM failure_predictions
+            WHERE router_id = ?
+            ORDER BY assessed_at DESC
+            LIMIT ?;
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            rows = cursor.execute(sql, (router_id.strip(), max(1, min(limit, 500)))).fetchall()
+            results = []
+            for r in rows:
+                item = dict(r)
+                try:
+                    item["main_indicators"] = json.loads(item["main_indicators"])
+                except Exception:
+                    item["main_indicators"] = []
+                try:
+                    item["evidence"] = json.loads(item["evidence"])
+                except Exception:
+                    item["evidence"] = {}
+                results.append(item)
+            return results
+
+    def get_prediction_summary(self) -> Dict[str, Any]:
+        """
+        Aggregates network-wide predictive risk metrics.
+        """
+        latest_preds = self.get_latest_predictions()
+        total = len(latest_preds)
+        high_cnt = sum(1 for p in latest_preds if p["risk_level"] == "HIGH")
+        med_cnt = sum(1 for p in latest_preds if p["risk_level"] == "MEDIUM")
+        low_cnt = sum(1 for p in latest_preds if p["risk_level"] == "LOW")
+        insuf_cnt = sum(1 for p in latest_preds if p["risk_level"] in ("INSUFFICIENT_DATA", "STALE_DATA"))
+
+        highest_router = None
+        highest_score = 0.0
+        if latest_preds:
+            highest_router = latest_preds[0]["router_id"]
+            highest_score = float(latest_preds[0]["risk_score"])
+
+        return {
+            "total_assessed": total,
+            "total_evaluated": total,
+            "high_risk": high_cnt,
+            "high_risk_count": high_cnt,
+            "medium_risk": med_cnt,
+            "medium_risk_count": med_cnt,
+            "low_risk": low_cnt,
+            "low_risk_count": low_cnt,
+            "insufficient_data": insuf_cnt,
+            "insufficient_data_count": insuf_cnt,
+            "highest_risk_router": highest_router,
+            "highest_risk_score": highest_score,
+            "predictions": latest_preds
+        }
+
+    def get_router_trend_telemetry(self, router_id: str, limit: int = 30) -> List[Dict[str, Any]]:
+        """
+        Retrieves recent telemetry records for trend and slope regression analysis,
+        sorted chronologically ascending (earliest to latest).
+        """
+        sql = """
+            SELECT * FROM telemetry
+            WHERE router_id = ?
+            ORDER BY timestamp DESC
+            LIMIT ?;
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            rows = cursor.execute(sql, (router_id.strip(), max(5, limit))).fetchall()
+            records = [dict(r) for r in rows]
+            records.reverse()  # Chronological order
+            return records
+
+    def get_recent_anomaly_stats_for_router(self, router_id: str, minutes: int = 15) -> Dict[str, Any]:
+        """
+        Counts active and recent anomalies for a router within the last N minutes.
+        """
+        cutoff = (datetime.now(timezone.utc) - timedelta(minutes=minutes)).isoformat()
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            active_cnt = cursor.execute("""
+                SELECT COUNT(*) FROM anomalies
+                WHERE router_id = ? AND status = 'ACTIVE';
+            """, (router_id.strip(),)).fetchone()[0]
+
+            recent_cnt = cursor.execute("""
+                SELECT COUNT(*) FROM anomalies
+                WHERE router_id = ? AND detected_at >= ?;
+            """, (router_id.strip(), cutoff)).fetchone()[0]
+
+            active_critical = cursor.execute("""
+                SELECT COUNT(*) FROM anomalies
+                WHERE router_id = ? AND status = 'ACTIVE' AND severity = 'CRITICAL';
+            """, (router_id.strip(),)).fetchone()[0]
+
+            return {
+                "active_count": active_cnt,
+                "recent_count": recent_cnt,
+                "active_critical_count": active_critical
+            }

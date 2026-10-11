@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from .config import settings
 from .models import RawTelemetryInput, CollectorStatusResponse
 from .database import TelemetryDatabase
+from .anomaly_engine import AnomalyDetectionEngine
 
 logger = logging.getLogger("ops_platform.collector")
 
@@ -29,9 +30,15 @@ class LogCollector:
     STATE_OFFSET_KEY = "simulator_log_byte_offset"
     STATE_LAST_LINE_KEY = "simulator_log_last_line_number"
 
-    def __init__(self, db: Optional[TelemetryDatabase] = None, log_path: Optional[Path] = None):
+    def __init__(
+        self,
+        db: Optional[TelemetryDatabase] = None,
+        log_path: Optional[Path] = None,
+        anomaly_engine: Optional[AnomalyDetectionEngine] = None
+    ):
         self.db = db or TelemetryDatabase()
         self.log_path = Path(log_path) if log_path else settings.simulator_log_path
+        self.anomaly_engine = anomaly_engine or AnomalyDetectionEngine(db=self.db)
 
         # Threading and lifecycle controls
         self._thread: Optional[threading.Thread] = None
@@ -155,6 +162,8 @@ class LogCollector:
                         if len(records_to_insert) >= self.batch_size:
                             inserted = self.db.insert_telemetry_batch(records_to_insert)
                             self.total_records_inserted += inserted
+                            if self.anomaly_engine:
+                                self.anomaly_engine.process_telemetry_batch(records_to_insert)
                             self._save_tracked_offset(new_offset)
                             records_to_insert.clear()
 
@@ -162,6 +171,8 @@ class LogCollector:
                 if records_to_insert:
                     inserted = self.db.insert_telemetry_batch(records_to_insert)
                     self.total_records_inserted += inserted
+                    if self.anomaly_engine:
+                        self.anomaly_engine.process_telemetry_batch(records_to_insert)
 
                 # Finalize new offset bookmark
                 self._save_tracked_offset(new_offset)

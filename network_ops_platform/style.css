@@ -409,3 +409,320 @@ canvas#topologyCanvas {
 .col-span-3 { grid-column: span 3; }
 .row-span-1 { grid-row: span 1; }
 .row-span-2 { grid-row: span 2; }
+
+/* Empty states for Unconfigured Modules */
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  min-height: 120px;
+  text-align: center;
+  padding: 16px;
+  gap: 8px;
+}
+.empty-state-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  background-color: var(--bg-trim);
+  border-radius: 3px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-screened);
+  letter-spacing: 0.05em;
+}
+.empty-state-title {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-specular);
+}
+.empty-state-desc {
+  font-size: 11px;
+  color: var(--text-screened);
+  max-width: 280px;
+  line-height: 1.4;
+}
+
+/* Connection Banner */
+.connection-banner {
+  display: none;
+  background-color: rgba(239, 68, 68, 0.15);
+  border-bottom: 1px solid var(--red);
+  color: #fca5a5;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 6px 24px;
+  align-items: center;
+  gap: 8px;
+}
+.connection-banner.visible {
+  display: flex;
+}
+
+/* Stale Data LED Pulse */
+.led-amber.pulse {
+  animation: pulse-amber 1.5s infinite;
+}
+.led-red.pulse {
+  animation: pulse-red 1.2s infinite;
+}
+@keyframes pulse-red {
+  0% { opacity: 1; box-shadow: 0 0 4px var(--red), 0 0 12px var(--red), inset 0 1px 1px #fff; }
+  50% { opacity: 0.5; box-shadow: 0 0 2px var(--red), 0 0 6px var(--red), inset 0 1px 1px #fff; }
+  100% { opacity: 1; box-shadow: 0 0 4px var(--red), 0 0 12px var(--red), inset 0 1px 1px #fff; }
+}
+
+/* Topology info text */
+.topology-info-overlay {
+  position: absolute;
+  bottom: 8px;
+  left: 8px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  color: var(--text-screened);
+  background: rgba(14, 17, 23, 0.7);
+  padding: 2px 6px;
+  border-radius: 2px;
+  pointer-events: none;
+}
+
+/* Anomaly Items & Badges */
+.anomaly-item.clickable {
+  cursor: pointer;
+  transition: background-color 0.15s ease, transform 0.1s ease;
+  border-radius: 3px;
+}
+.anomaly-item.clickable:hover {
+  background-color: rgba(255, 255, 255, 0.04);
+}
+.anomaly-item.clickable:active {
+  background-color: rgba(255, 255, 255, 0.07);
+}
+.anomaly-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 9px;
+  font-weight: 700;
+  padding: 2px 5px;
+  border-radius: 2px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+.anomaly-badge.critical {
+  background-color: rgba(239, 68, 68, 0.18);
+  color: var(--red);
+  border: 1px solid rgba(239, 68, 68, 0.4);
+}
+.anomaly-badge.warning {
+  background-color: rgba(245, 158, 11, 0.18);
+  color: var(--amber);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+}
+.anomaly-badge.info {
+  background-color: rgba(0, 229, 255, 0.18);
+  color: var(--cyan);
+  border: 1px solid rgba(0, 229, 255, 0.4);
+}
+
+/* Anomaly Inspector Modal */
+.modal-backdrop {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100vh;
+  background-color: rgba(0, 0, 0, 0.75);
+  backdrop-filter: blur(4px);
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.modal-dialog {
+  width: 620px;
+  max-width: 92vw;
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 6px;
+}
+.modal-header {
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--bg-trim);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.modal-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.modal-title-wrap h3 {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--text-specular);
+}
+.modal-body {
+  padding: 20px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.modal-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+}
+.modal-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.modal-field.col-span-2 {
+  grid-column: span 2;
+}
+.field-label {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  color: var(--text-screened);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.field-value {
+  font-size: 12px;
+  color: var(--text-specular);
+}
+.field-value.font-mono {
+  font-family: var(--font-mono);
+}
+.modal-explanation-box, .modal-telemetry-box {
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.modal-explanation-box p {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-specular);
+}
+.modal-telemetry-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 140px;
+  overflow-y: auto;
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+.modal-telemetry-item {
+  display: flex;
+  justify-content: space-between;
+  padding: 4px 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+}
+.modal-footer {
+  padding: 12px 20px;
+  border-top: 1px solid var(--bg-trim);
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+  background-color: var(--bg-subchassis);
+}
+.btn-resolve {
+  background-color: var(--bg-milled);
+  border: 1px solid var(--amber);
+  color: var(--amber);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  padding: 6px 16px;
+  border-radius: 3px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.btn-resolve:hover {
+  background-color: var(--amber);
+  color: #0e1117;
+  box-shadow: 0 0 10px rgba(245, 158, 11, 0.4);
+}
+.btn-dismiss {
+  background-color: var(--bg-milled);
+  border: 1px solid var(--bg-rim);
+  color: var(--text-screened);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 6px 14px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.btn-dismiss:hover {
+  color: var(--text-specular);
+  border-color: var(--text-specular);
+}
+
+/* Failure Prediction Items & Badges (Part 2E) */
+.risk-item.clickable {
+  cursor: pointer;
+  transition: background-color 0.15s ease, transform 0.1s ease;
+  border-radius: 3px;
+}
+.risk-item.clickable:hover {
+  background-color: rgba(255, 255, 255, 0.04);
+}
+.risk-item.clickable:active {
+  background-color: rgba(255, 255, 255, 0.07);
+}
+.risk-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 9px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 2px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+.risk-badge.high {
+  background-color: rgba(239, 68, 68, 0.18);
+  color: var(--red);
+  border: 1px solid rgba(239, 68, 68, 0.4);
+}
+.risk-badge.medium {
+  background-color: rgba(245, 158, 11, 0.18);
+  color: var(--amber);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+}
+.risk-badge.low {
+  background-color: rgba(16, 185, 129, 0.18);
+  color: var(--green);
+  border: 1px solid rgba(16, 185, 129, 0.4);
+}
+.risk-badge.insufficient, .risk-badge.stale {
+  background-color: rgba(100, 116, 139, 0.18);
+  color: var(--text-screened);
+  border: 1px solid rgba(100, 116, 139, 0.4);
+}
+.risk-indicator-pill {
+  display: inline-block;
+  font-size: 9px;
+  padding: 1px 5px;
+  border-radius: 2px;
+  background-color: rgba(255, 255, 255, 0.05);
+  color: var(--text-specular);
+  margin-right: 4px;
+  margin-top: 2px;
+}

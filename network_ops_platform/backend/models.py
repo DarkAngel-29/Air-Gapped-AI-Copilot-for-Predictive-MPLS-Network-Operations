@@ -110,3 +110,94 @@ class CollectorStatusResponse(BaseModel):
     total_errors_encountered: int
     last_poll_time: Optional[str] = None
     last_error: Optional[str] = None
+
+
+class AnomalyRecord(BaseModel):
+    """
+    Persisted record of an operational network anomaly.
+    """
+    id: str = Field(..., description="Unique anomaly ID (e.g. ANOM-R3-LAT-1791545678)")
+    router_id: str = Field(..., description="Router ID where anomaly was observed")
+    anomaly_type: str = Field(..., description="Classification (e.g. LATENCY_SPIKE, CPU_OVERLOAD)")
+    severity: str = Field(..., description="Severity level: INFO, WARNING, or CRITICAL")
+    metric: str = Field(..., description="Affected telemetry metric (e.g. latency, packet_loss)")
+    observed_value: float = Field(..., description="Telemetry value that triggered anomaly")
+    expected_range: str = Field(..., description="Baseline expected value range")
+    detected_at: str = Field(..., description="Timestamp when incident was first detected")
+    last_seen_at: str = Field(..., description="Timestamp when incident was most recently confirmed")
+    resolved_at: Optional[str] = Field(default=None, description="Timestamp when incident was resolved")
+    explanation: str = Field(..., description="Human-readable root cause explanation")
+    status: str = Field(default="ACTIVE", description="Status: ACTIVE or RESOLVED")
+    occurrence_count: int = Field(default=1, description="Number of consecutive violating samples")
+
+
+class AnomalyStatsResponse(BaseModel):
+    """
+    Aggregated anomaly statistics for the operations dashboard.
+    """
+    total_active: int = 0
+    critical_active: int = 0
+    warning_active: int = 0
+    info_active: int = 0
+    total_historical: int = 0
+    by_router: Dict[str, int] = {}
+    by_type: Dict[str, int] = {}
+
+
+class AnomalyResolveRequest(BaseModel):
+    """
+    Payload for manual incident resolution.
+    """
+    reason: Optional[str] = Field(default="Manually resolved by operator", description="Resolution note")
+
+
+class AnomalyListResponse(BaseModel):
+    """
+    Paginated list of anomaly records.
+    """
+    total: int
+    active_count: int
+    anomalies: List[AnomalyRecord]
+
+
+# =============================================================================
+# Part 2E: Failure Prediction Models
+# =============================================================================
+
+class PredictionRecord(BaseModel):
+    """
+    Persisted assessment of future network failure/degradation risk.
+    """
+    id: str = Field(..., description="Unique prediction assessment ID (e.g. PRED-R3-1791617...)")
+    router_id: str = Field(..., description="Target router node ID")
+    risk_level: str = Field(..., description="Risk classification: LOW, MEDIUM, HIGH, INSUFFICIENT_DATA, or STALE_DATA")
+    risk_score: float = Field(..., ge=0.0, le=100.0, description="Heuristic composite risk index [0-100] (not a calibrated probability)")
+    confidence_score: float = Field(..., ge=0.0, le=1.0, description="Assessment confidence based on sample density and data freshness [0-1]")
+    prediction_horizon: str = Field(..., description="Estimated risk time window (e.g. 'Next 15-30 minutes' or 'Stable (> 1 hour)')")
+    main_indicators: List[str] = Field(default=[], description="Primary contributing factors driving the risk score")
+    evidence: Dict[str, Any] = Field(default={}, description="Structured quantitative metrics supporting the assessment")
+    assessment_method: str = Field(default="Heuristic Multi-Factor Trend & Anomaly Analysis v1.0", description="Methodology used")
+    assessed_at: str = Field(..., description="ISO 8601 UTC timestamp of assessment")
+
+
+class PredictionSummaryResponse(BaseModel):
+    """
+    Network-wide predictive risk summary.
+    """
+    total_assessed: int = 0
+    high_risk_count: int = 0
+    medium_risk_count: int = 0
+    low_risk_count: int = 0
+    insufficient_data_count: int = 0
+    highest_risk_router: Optional[str] = None
+    highest_risk_score: float = 0.0
+    predictions: List[PredictionRecord] = []
+
+
+class PredictionHistoryResponse(BaseModel):
+    """
+    Historical prediction assessments for trend analysis of a router.
+    """
+    router_id: str
+    total: int
+    history: List[PredictionRecord]

@@ -52,6 +52,11 @@
     </aside>
 
     <main class="main-content">
+      <div class="connection-banner" id="connection-banner">
+        <span class="led led-red pulse"></span>
+        <span id="connection-banner-msg">BACKEND DISCONNECTED — Cannot reach Operations Platform API on http://127.0.0.1:8001. Ensure backend service is running.</span>
+      </div>
+
       <header class="top-bar milled-panel">
         <div class="top-bar-left">
           <div class="screened-label">MONITOR</div>
@@ -59,10 +64,11 @@
         </div>
         <div class="top-bar-right">
           <div class="system-status">
-            <div class="led led-green glow"></div>
-            <span>SYSTEM ONLINE</span>
+            <div class="led led-green glow" id="system-status-led"></div>
+            <span id="system-status-text">SYSTEM ONLINE</span>
           </div>
-          <div class="last-update">Last update: 12 sec ago</div>
+          <div class="last-update" id="last-update-text">Last update: --</div>
+          <button class="icon-btn recessed-well" id="refresh-btn" title="Force Refresh">🔄</button>
           <button class="icon-btn recessed-well">🔔</button>
           <button class="icon-btn recessed-well">OP</button>
         </div>
@@ -72,26 +78,30 @@
         
         <!-- SECTION 1: NETWORK STATUS -->
         <section class="module-group row-span-1 col-span-3">
-          <div class="telemetry-module milled-panel">
+          <div class="telemetry-module milled-panel" id="card-network-health">
             <div class="engraved-label">NETWORK HEALTH</div>
-            <div class="telemetry-value text-green">94%</div>
-            <div class="telemetry-sub">HEALTHY</div>
+            <div class="telemetry-value text-green" id="network-health-val">--%</div>
+            <div class="telemetry-sub" id="network-health-sub">HEALTHY</div>
           </div>
-          <div class="telemetry-module milled-panel">
+          <div class="telemetry-module milled-panel" id="card-active-routers">
             <div class="engraved-label">ACTIVE ROUTERS</div>
-            <div class="telemetry-value">12 / 12</div>
+            <div class="telemetry-value" id="active-routers-val">-- / --</div>
+            <div class="telemetry-sub" id="active-routers-sub">-- DETECTED</div>
           </div>
-          <div class="telemetry-module milled-panel">
+          <div class="telemetry-module milled-panel" id="card-active-anomalies">
             <div class="engraved-label">ACTIVE ANOMALIES</div>
-            <div class="telemetry-value text-amber">3</div>
+            <div class="telemetry-value" style="color: var(--text-screened);" id="active-anomalies-val">--</div>
+            <div class="telemetry-sub">NOT CONFIGURED</div>
           </div>
-          <div class="telemetry-module milled-panel">
+          <div class="telemetry-module milled-panel" id="card-predicted-risks">
             <div class="engraved-label">PREDICTED RISKS</div>
-            <div class="telemetry-value text-amber">2</div>
+            <div class="telemetry-value" style="color: var(--text-screened);" id="predicted-risks-val">--</div>
+            <div class="telemetry-sub" id="predicted-risks-sub">AWAITING ENGINE</div>
           </div>
-          <div class="telemetry-module milled-panel">
+          <div class="telemetry-module milled-panel" id="card-availability">
             <div class="engraved-label">AVAILABILITY</div>
-            <div class="telemetry-value text-cyan">99.92%</div>
+            <div class="telemetry-value text-cyan" id="availability-val">--%</div>
+            <div class="telemetry-sub" id="availability-sub">UPTIME</div>
           </div>
         </section>
 
@@ -99,23 +109,23 @@
         <section class="milled-panel col-span-2 row-span-2 performance-section">
           <header class="module-header">
             <h2 class="engraved-label">LIVE NETWORK PERFORMANCE</h2>
-            <div class="live-indicator"><div class="led led-cyan pulse"></div> LIVE</div>
+            <div class="live-indicator"><div class="led led-cyan pulse" id="chart-pulse-led"></div> <span id="chart-live-label">LIVE</span></div>
           </header>
           
           <div class="chart-controls">
-            <div class="recessed-toggle-group">
-              <button class="active">Latency</button>
-              <button>Packet Loss</button>
-              <button>Jitter</button>
-              <button>Bandwidth</button>
-              <button>CPU</button>
-              <button>Memory</button>
+            <div class="recessed-toggle-group" id="metric-toggles">
+              <button class="active" data-metric="latency">Latency</button>
+              <button data-metric="packet_loss">Packet Loss</button>
+              <button data-metric="jitter">Jitter</button>
+              <button data-metric="bandwidth_usage">Bandwidth</button>
+              <button data-metric="cpu_usage">CPU</button>
+              <button data-metric="memory_usage">Memory</button>
             </div>
-            <div class="recessed-toggle-group">
-              <button class="active">1H</button>
-              <button>6H</button>
-              <button>24H</button>
-              <button>7D</button>
+            <div class="recessed-toggle-group" id="time-toggles">
+              <button class="active" data-minutes="60">1H</button>
+              <button data-minutes="360">6H</button>
+              <button data-minutes="1440">24H</button>
+              <button data-minutes="10080">7D</button>
             </div>
           </div>
 
@@ -179,6 +189,150 @@
       </div>
     </main>
   </div>
+
+  <!-- ANOMALY DETAIL INSPECTOR MODAL -->
+  <div class="modal-backdrop" id="anomaly-modal-backdrop" style="display: none;">
+    <div class="modal-dialog milled-panel">
+      <header class="modal-header">
+        <div class="modal-title-wrap">
+          <div class="led led-amber pulse" id="modal-severity-led"></div>
+          <h3 id="modal-title">ANOMALY INCIDENT INSPECTOR</h3>
+        </div>
+        <button class="icon-btn recessed-well" id="modal-close-btn" title="Close Modal">&times;</button>
+      </header>
+
+      <div class="modal-body">
+        <div class="modal-grid">
+          <div class="modal-field">
+            <span class="field-label">INCIDENT ID</span>
+            <span class="field-value font-mono" id="modal-id">--</span>
+          </div>
+          <div class="modal-field">
+            <span class="field-label">TARGET ROUTER</span>
+            <span class="field-value font-mono" id="modal-router">--</span>
+          </div>
+          <div class="modal-field">
+            <span class="field-label">CLASSIFICATION</span>
+            <span class="field-value font-mono" id="modal-type">--</span>
+          </div>
+          <div class="modal-field">
+            <span class="field-label">SEVERITY LEVEL</span>
+            <span class="field-value font-mono" id="modal-severity">--</span>
+          </div>
+          <div class="modal-field">
+            <span class="field-label">AFFECTED METRIC</span>
+            <span class="field-value font-mono" id="modal-metric">--</span>
+          </div>
+          <div class="modal-field">
+            <span class="field-label">OBSERVED VALUE</span>
+            <span class="field-value font-mono text-cyan" id="modal-observed">--</span>
+          </div>
+          <div class="modal-field col-span-2">
+            <span class="field-label">EXPECTED BASELINE RANGE</span>
+            <span class="field-value font-mono" id="modal-expected">--</span>
+          </div>
+          <div class="modal-field">
+            <span class="field-label">FIRST DETECTED</span>
+            <span class="field-value font-mono" id="modal-detected-at">--</span>
+          </div>
+          <div class="modal-field">
+            <span class="field-label">LAST SEEN</span>
+            <span class="field-value font-mono" id="modal-last-seen-at">--</span>
+          </div>
+          <div class="modal-field">
+            <span class="field-label">CONFIRMED SAMPLES</span>
+            <span class="field-value font-mono" id="modal-count">--</span>
+          </div>
+          <div class="modal-field">
+            <span class="field-label">STATUS</span>
+            <span class="field-value font-mono" id="modal-status">--</span>
+          </div>
+        </div>
+
+        <div class="modal-explanation-box recessed-well">
+          <span class="field-label">ROOT CAUSE EXPLANATION</span>
+          <p id="modal-explanation">--</p>
+        </div>
+
+        <div class="modal-telemetry-box recessed-well">
+          <span class="field-label">RECENT TELEMETRY SNAPSHOT FOR THIS ROUTER</span>
+          <div id="modal-recent-telemetry" class="modal-telemetry-list">
+            <!-- populated dynamically -->
+          </div>
+        </div>
+      </div>
+
+      <footer class="modal-footer">
+        <button class="btn-resolve" id="modal-resolve-btn">ACKNOWLEDGE & RESOLVE</button>
+        <button class="btn-dismiss" id="modal-dismiss-btn">CLOSE</button>
+      </footer>
+    </div>
+  </div>
+
+  <!-- FAILURE PREDICTION INSPECTOR MODAL -->
+  <div class="modal-backdrop" id="prediction-modal-backdrop" style="display: none;">
+    <div class="modal-dialog milled-panel">
+      <header class="modal-header">
+        <div class="modal-title-wrap">
+          <div class="led led-amber pulse" id="pred-modal-led"></div>
+          <h3 id="pred-modal-title">ROUTER FAILURE RISK ASSESSMENT</h3>
+        </div>
+        <button class="icon-btn recessed-well" id="pred-modal-close-btn" title="Close Modal">&times;</button>
+      </header>
+
+      <div class="modal-body">
+        <div class="modal-grid">
+          <div class="modal-field">
+            <span class="field-label">TARGET ROUTER</span>
+            <span class="field-value font-mono" id="pred-modal-router" style="font-weight: 700;">--</span>
+          </div>
+          <div class="modal-field">
+            <span class="field-label">RISK LEVEL</span>
+            <span class="field-value font-mono" id="pred-modal-level">--</span>
+          </div>
+          <div class="modal-field">
+            <span class="field-label">HEURISTIC RISK SCORE</span>
+            <span class="field-value font-mono" id="pred-modal-score">--</span>
+          </div>
+          <div class="modal-field">
+            <span class="field-label">ESTIMATED HORIZON</span>
+            <span class="field-value font-mono" id="pred-modal-horizon">--</span>
+          </div>
+          <div class="modal-field">
+            <span class="field-label">ASSESSMENT METHOD</span>
+            <span class="field-value font-mono" id="pred-modal-method">--</span>
+          </div>
+          <div class="modal-field">
+            <span class="field-label">ASSESSMENT TIMESTAMP</span>
+            <span class="field-value font-mono" id="pred-modal-timestamp">--</span>
+          </div>
+          <div class="modal-field col-span-2">
+            <span class="field-label">CONFIDENCE & DATA FRESHNESS</span>
+            <span class="field-value font-mono" id="pred-modal-confidence">--</span>
+          </div>
+        </div>
+
+        <div class="modal-explanation-box recessed-well">
+          <span class="field-label">PRIMARY CONTRIBUTING INDICATORS</span>
+          <div id="pred-modal-indicators" class="modal-telemetry-list">
+            <!-- populated dynamically -->
+          </div>
+        </div>
+
+        <div class="modal-telemetry-box recessed-well">
+          <span class="field-label">SUPPORTING EVIDENCE & HISTORICAL TRENDS</span>
+          <div id="pred-modal-evidence" class="modal-telemetry-list">
+            <!-- populated dynamically -->
+          </div>
+        </div>
+      </div>
+
+      <footer class="modal-footer">
+        <button class="btn-dismiss" id="pred-modal-dismiss-btn">CLOSE</button>
+      </footer>
+    </div>
+  </div>
+
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   <script src="app.js"></script>
 </body>
